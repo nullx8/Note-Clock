@@ -5,6 +5,7 @@ It stays on top of all other windows, has no frame or title bar, and keeps out o
 so it is as unobtrusive as possible.
 
 some more [BLAH-BLAH about it on my website](https://0x8.in.th/18658)
+and about the math in 1.4: [NoteClock 1.4 (does math now)](https://0x8.in.th/19253)
 
 **It's not pretty, but it does exactly one job and stays out of the way. That's all I want from a desktop tool.**
 
@@ -32,6 +33,8 @@ Layout:
   (see [Alerts](#alerts)).
 - **Timer**: start the note with a duration like `10m` or `1h30m` and it becomes an alert that many minutes/hours
   from now (see [Timers](#timers)).
+- **Math**: start the note with a sum like `1+1` and type a space; it becomes a blue `1+1=2`
+  (see [Math](#math)).
 - **Move** the window by dragging it with the **right** mouse button (works anywhere, including the note area).
 - **Poor man's click-through**: double-click the clock face and the window disappears for 10 seconds, so you can
   click whatever is behind it. It comes back without stealing keyboard focus.
@@ -84,8 +87,36 @@ From then on it's a normal alert: green, rings at 12:20:30, and it survives clos
 - The duration must be followed by a space or the end of the note, so `2min` or `10 apples` are left alone.
 - Timers of 24 hours or more aren't converted, because an alert time can't express them.
 
+### Math
+
+Start the note with a calculation and type a space (or Enter) right after it. The result is added and the whole
+thing turns **blue**, so it looks different from a green alert:
+
+```
+1+1 tea money   →   1+1=2 tea money
+```
+
+- `+ - * /` and parentheses: `2*(3+4)`, `10/4`, `0.1+0.2`. No spaces inside the calculation.
+- Numbers can be written German or English style, with thousands separators: `17.400,00`, `17,400.00`, `1,5`.
+- The result is always a plain number: a `.` for decimals, no thousands separators, no padded zeros. So it can
+  be copied and pasted anywhere without fixing the format:
+  - `17.400,00+100=17500`
+  - `17,400.00*2=34800`
+  - `1,5+1=2.5`
+- A number with a single separator followed by exactly 3 digits is ambiguous: `17.400` is 17.4 on English
+  Windows and 17400 on German Windows. NoteClock follows your Windows number setting there; write `17.400,00`
+  or `17,400.00` to be clear.
+- Results are rounded to 10 decimal places: `1/3=0.3333333333`.
+- It only happens at the moment you type the space or Enter. Editing the note later never adds a result again,
+  so you can delete `=2` and it stays deleted. Ctrl+Z undoes the result.
+- It stays blue only while the result is correct; change `1+1=2` to `1+3=2` and it goes back to white.
+- A date like `2026-12-07` at the start is left alone. A short date like `10/12` can't be told apart from a
+  division, so it would be calculated.
+
 ## Versions
 
+- **1.4**: math at the start of the note (`1+1` + space becomes a blue `1+1=2`), numbers in German or English
+  style, results as plain numbers ([blog post](https://0x8.in.th/19253)).
 - **1.3**: timers (`10m`, `1h30m`, ...) that turn into an alert at the end time; alerts can include seconds
   (`14:30:15`).
 - **1.2**: digital time in a 7-segment style, always drawn on top of the hands with an outline so the hands

@@ -5,6 +5,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.Media;
 using System.Reflection;
@@ -16,9 +17,9 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("NoteClock")]
 [assembly: AssemblyProduct("NoteClock")]
 [assembly: AssemblyDescription("Always-on-top clock with a note pad")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
-[assembly: AssemblyInformationalVersion("1.3")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyInformationalVersion("1.4")]
 
 namespace NoteClock
 {
@@ -206,7 +207,7 @@ namespace NoteClock
             note.Bounds = new Rectangle(4, 4, 292, 92);
             note.Text = settings.Note ?? "";
             note.ContextMenu = new ContextMenu(); // suppress default right-click menu so right-drag works
-            note.TextChanged += delegate { ColorAlertTime(); TrackTimer(); saveTimer.Stop(); saveTimer.Start(); };
+            note.TextChanged += delegate { ColorNote(); TrackTimer(); saveTimer.Stop(); saveTimer.Start(); };
             // Paste as plain text so no fonts or colors come in from other apps.
             note.KeyDown += (s, e) =>
             {
@@ -216,6 +217,10 @@ namespace NoteClock
                     if (Clipboard.ContainsText()) note.SelectedText = Clipboard.GetText();
                 }
             };
+            // Space or Enter right after a leading math expression like "1+1" inserts its result: "1+1=2".
+            // Enter is caught at key-down because the new line is inserted before the key's character event.
+            note.KeyPress += (s, e) => { if (e.KeyChar == ' ') InsertMathResult(); };
+            note.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter && !e.Shift && !e.Control) InsertMathResult(); };
 
             clock = new ClockPanel();
             clock.Bounds = new Rectangle(300, 0, 100, 100);
@@ -260,7 +265,7 @@ namespace NoteClock
             convertTimer.Tick += delegate { convertTimer.Stop(); ConvertTimer(); };
 
             BuildTray();
-            Load += delegate { ColorAlertTime(); };
+            Load += delegate { ColorNote(); };
         }
 
         // A note starting with a duration like "10m", "2h", "45s" or "1h30m" is a timer.
@@ -314,11 +319,31 @@ namespace NoteClock
             return t.Groups[group].Success ? long.Parse(t.Groups[group].Value) : 0;
         }
 
+        // Leading math: numbers, + - * / and parentheses, no spaces. An operator after a number makes it math, not just "42".
+        static readonly Regex MathPattern = new Regex(@"^\s*([\d.,()+\-*/]+)$");
+        static readonly Regex MathResultPattern = new Regex(@"^\s*([\d.,()+\-*/]+)=(-?[\d.,]+)(?=\s|$)");
+        static readonly Regex HasOperator = new Regex(@"[\d)][+\-*/]");
+        static readonly Regex IsoDate = new Regex(@"^\d{4}-\d{1,2}-\d{1,2}$"); // "2024-12-07" is a date, not a subtraction
+
+        // Only when typing right after the expression, so editing or deleting a result later never re-adds it.
+        void InsertMathResult()
+        {
+            if (note.SelectionLength != 0) return;
+            int caret = note.SelectionStart;
+            Match m = MathPattern.Match(note.Text.Substring(0, caret));
+            if (!m.Success || !HasOperator.IsMatch(m.Groups[1].Value) || IsoDate.IsMatch(m.Groups[1].Value)) return;
+            string result = Calc.Format(m.Groups[1].Value);
+            if (result == null) return;
+            note.SelectedText = "=" + result; // the typed space or Enter follows it
+        }
+
         static readonly Color AlertColor = Color.LimeGreen;
+        static readonly Color MathColor = Color.FromArgb(90, 170, 255);
+
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
-        // Colors the leading time green when it's recognized as an alert, so the color confirms the alert is set.
-        void ColorAlertTime()
+        // Colors the start of the note: an alert time green (confirms the alert is set), a correct math result blue.
+        void ColorNote()
         {
             const int WM_SETREDRAW = 0x0B;
             int selStart = note.SelectionStart, selLength = note.SelectionLength;
@@ -327,14 +352,22 @@ namespace NoteClock
             note.SelectAll();
             note.SelectionColor = note.ForeColor;
             Match m = AlertPattern.Match(note.Text);
+            Match math = MathResultPattern.Match(note.Text);
             if (m.Success)
             {
                 int start = m.Groups[1].Index;
                 note.Select(start, m.Index + m.Length - start);
                 note.SelectionColor = AlertColor;
             }
+            else if (math.Success && Calc.Format(math.Groups[1].Value) == math.Groups[2].Value)
+            {
+                // Blue only while the result still matches, so an edited sum goes back to plain text.
+                int start = math.Groups[1].Index;
+                note.Select(start, math.Index + math.Length - start);
+                note.SelectionColor = MathColor;
+            }
             note.Select(selStart, selLength);
-            if (selLength == 0) note.SelectionColor = note.ForeColor; // so new typing after the time isn't green
+            if (selLength == 0) note.SelectionColor = note.ForeColor; // so new typing after a colored part isn't colored
 
             SendMessage(note.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
             note.Invalidate();
@@ -537,6 +570,134 @@ namespace NoteClock
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new ClockForm());
+        }
+    }
+
+    // Tiny calculator for the note's leading math: + - * /, parentheses, and numbers in either style,
+    // "17.400,00" or "17,400.00". The result is always a plain number ("17500", "2.5"), so it can be
+    // pasted anywhere without fixing separators.
+    // Uses decimal so 0.1+0.2 gives 0.3, and results are rounded to 10 decimal places.
+    public class Calc
+    {
+        readonly string s;
+        readonly char localDecimal; // decides "1,5" vs "1,500" when a number alone doesn't say which it is
+        int pos;
+
+        Calc(string expr, CultureInfo culture)
+        {
+            s = expr;
+            localDecimal = culture.NumberFormat.NumberDecimalSeparator == "," ? ',' : '.';
+        }
+
+        // The formatted result, or null if the expression isn't valid (or divides by zero, overflows, ...).
+        public static string Format(string expr)
+        {
+            return Format(expr, CultureInfo.CurrentCulture);
+        }
+
+        public static string Format(string expr, CultureInfo culture)
+        {
+            try
+            {
+                Calc c = new Calc(expr, culture);
+                decimal value = c.Expr();
+                if (c.pos != expr.Length) return null;
+                return Math.Round(value, 10).ToString("0.##########", CultureInfo.InvariantCulture);
+            }
+            catch (FormatException) { return null; }
+            catch (DivideByZeroException) { return null; }
+            catch (OverflowException) { return null; }
+        }
+
+        decimal Expr()
+        {
+            decimal value = Term();
+            while (pos < s.Length && (s[pos] == '+' || s[pos] == '-'))
+            {
+                char op = s[pos++];
+                decimal right = Term();
+                value = op == '+' ? value + right : value - right;
+            }
+            return value;
+        }
+
+        decimal Term()
+        {
+            decimal value = Factor();
+            while (pos < s.Length && (s[pos] == '*' || s[pos] == '/'))
+            {
+                char op = s[pos++];
+                decimal right = Factor();
+                value = op == '*' ? value * right : value / right;
+            }
+            return value;
+        }
+
+        decimal Factor()
+        {
+            if (pos >= s.Length) throw new FormatException();
+            if (s[pos] == '-') { pos++; return -Factor(); }
+            if (s[pos] == '+') { pos++; return Factor(); }
+            if (s[pos] == '(')
+            {
+                pos++;
+                decimal value = Expr();
+                if (pos >= s.Length || s[pos] != ')') throw new FormatException();
+                pos++;
+                return value;
+            }
+            int start = pos;
+            while (pos < s.Length && (char.IsDigit(s[pos]) || s[pos] == '.' || s[pos] == ',')) pos++;
+            return Number(s.Substring(start, pos - start));
+        }
+
+        // Works out which of '.' and ',' is the decimal and which the thousands separator in one number.
+        decimal Number(string t)
+        {
+            int dots = Count(t, '.'), commas = Count(t, ',');
+            char dec = '\0', grp = '\0';
+            if (dots > 0 && commas > 0)
+            {
+                // Both used: the last one is the decimal separator, e.g. "17.400,00" or "17,400.00".
+                dec = t.LastIndexOf('.') > t.LastIndexOf(',') ? '.' : ',';
+                grp = dec == '.' ? ',' : '.';
+                if (Count(t, dec) > 1) throw new FormatException();
+            }
+            else if (dots + commas == 1)
+            {
+                // One separator: the local decimal separator is decimal; the other one is thousands
+                // only when exactly 3 digits follow ("17.400" in English is 17.4, in German 17400).
+                char sep = dots > 0 ? '.' : ',';
+                int after = t.Length - t.IndexOf(sep) - 1;
+                if (sep == localDecimal || after != 3) dec = sep;
+                else grp = sep;
+            }
+            else if (dots + commas > 1)
+            {
+                grp = dots > 0 ? '.' : ','; // "17.400.000"
+            }
+
+            string integer = dec != '\0' ? t.Substring(0, t.LastIndexOf(dec)) : t;
+            string fraction = dec != '\0' ? t.Substring(t.LastIndexOf(dec) + 1) : "";
+            if (grp != '\0')
+            {
+                // Thousands groups must look right: 1-3 digits, then groups of exactly 3.
+                string[] groups = integer.Split(grp);
+                if (groups[0].Length < 1 || groups[0].Length > 3) throw new FormatException();
+                for (int i = 1; i < groups.Length; i++)
+                    if (groups[i].Length != 3) throw new FormatException();
+                integer = integer.Replace(grp.ToString(), "");
+            }
+            if (dec != '\0' && fraction.Length == 0) throw new FormatException();
+            if (integer.Length == 0) integer = "0"; // ".5"
+            return decimal.Parse(integer + (fraction.Length > 0 ? "." + fraction : ""), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture);
+        }
+
+        static int Count(string t, char c)
+        {
+            int n = 0;
+            foreach (char ch in t) if (ch == c) n++;
+            return n;
         }
     }
 }
