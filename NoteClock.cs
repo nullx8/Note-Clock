@@ -221,6 +221,13 @@ namespace NoteClock
             // Enter is caught at key-down because the new line is inserted before the key's character event.
             note.KeyPress += (s, e) => { if (e.KeyChar == ' ') InsertMathResult(); };
             note.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter && !e.Shift && !e.Control) InsertMathResult(); };
+            // Double-click selects a word plus the space or line break after it; fix the selection once the control is done.
+            note.MouseDoubleClick += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                int at = note.GetCharIndexFromPosition(e.Location);
+                BeginInvoke((MethodInvoker)delegate { TidyDoubleClickSelection(at); });
+            };
 
             clock = new ClockPanel();
             clock.Bounds = new Rectangle(300, 0, 100, 100);
@@ -335,6 +342,25 @@ namespace NoteClock
             string result = Calc.Format(m.Groups[1].Value);
             if (result == null) return;
             note.SelectedText = "=" + result; // the typed space or Enter follows it
+        }
+
+        // On a math result, select just the number so it can be copied; elsewhere drop surrounding whitespace.
+        void TidyDoubleClickSelection(int at)
+        {
+            Match math = MathResultPattern.Match(note.Text);
+            Group result = math.Groups[2];
+            if (math.Success && at >= result.Index && at <= result.Index + result.Length)
+            {
+                note.Select(result.Index, result.Length);
+                return;
+            }
+
+            string text = note.Text;
+            int start = note.SelectionStart, length = note.SelectionLength;
+            if (start + length > text.Length) length = text.Length - start;
+            while (length > 0 && char.IsWhiteSpace(text[start + length - 1])) length--;
+            while (length > 0 && char.IsWhiteSpace(text[start])) { start++; length--; }
+            note.Select(start, length);
         }
 
         static readonly Color AlertColor = Color.LimeGreen;
